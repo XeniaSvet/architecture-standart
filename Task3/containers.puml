@@ -1,0 +1,99 @@
+@startuml container_diagram
+!include <C4/C4_Container>
+
+LAYOUT_WITH_LEGEND()
+
+TITLE C4 Model: Диаграмма контейнеров системы открытия депозитов (MVP)
+
+Person(client_new, "Новый клиент", "Посетитель сайта, потенциальный вкладчик.")
+Person(client_existing, "Клиент интернет-банка", "Авторизованный пользователь онлайн-каналов.")
+Person(call_center, "Менеджер кол-центра", "Сотрудник розничного или партнерского КЦ.")
+Person(back_office, "Бэк-офис депозитов", "Менеджер бэк-офиса, проверяющий условия.")
+
+System_Boundary(public_zone, "Публичный контур (DMZ / Фронтенд)") {
+    Container(site, "Сайт банка", "PHP, React.js", "Маркетинговая витрина. Отображает базовый калькулятор ставок, собирает ФИО и телефон.")
+    
+    System_Boundary(internet_banking_boundary, "Интернет-Банк") {
+        Container(ib_core, "ИБ Веб-сервер (Монолит)", "ASP.NET MVC 4.5 (.NET Framework)", "Устаревшее ядро подрядчика. Хостит сессии и авторизацию.")
+        ContainerDb(ib_db, "ИБ База Данных", "MS SQL Server", "Хранит профили онлайн-пользователей и системные логи ИБ.")
+        Container(ib_react, "Новый UI Депозитов", "React.js Component (Инхаус)", "Встроенный модуль по единой дизайн-системе банка. Отвечает за интерфейс вкладов.")
+    }
+}
+
+System_Boundary(infra_zone, "Инфраструктурный слой и безопасность") {
+    Container(load_balancer, "Балансировщик нагрузки", "HAProxy / F5", "Обеспечивает доступность 24/7 и распределяет HTTPS-трафик между серверами ЦОД.")
+    Container(api_gw, "API Gateway", "Kubernetes Ingress", "Терминация TLS-шифрования, проверка токенов, ролевая маршрутизация, кэширование справочников (<1 сек).")
+}
+
+System_Boundary(internal_core, "Внутренний защищенный контур банка") {
+    
+    System_Boundary(deposit_microservice_boundary, "Депозитный домен") {
+        Container(deposit_app, "Deposit-App-Service", "Java, Spring Boot", "Новый stateless-микросервис (инхаус). Управляет логикой вкладов, оркестрирует шаги заявки.")
+        ContainerDb(deposit_db, "БД кэша ставок", "PostgreSQL / MS SQL", "Локальная витрина данных (CQRS). Хранит кэшированные базовые ставки.")
+    }
+    
+    System_Boundary(cc_boundary, "Домен Кол-центра") {
+        Container(cc_app, "Бэкенд Кол-центра", "Java, Spring Boot", "Микросервисы CRM для ведения карточек клиентов операторами.")
+        ContainerDb(cc_db, "БД Кол-центра", "PostgreSQL", "Хранит входящие лиды с Сайта и задачи на обзвон.")
+    }
+    
+    Container(message_broker, "Брокер сообщений", "Apache Kafka", "Очередь сообщений. Асинхронный буфер для защиты СУБД АБС от перегрузки онлайн-трафиком.")
+    
+    System_Boundary(notification_boundary, "Домен уведомлений") {
+        Container(notification_system, "Сервис нотификаций (новый)", "Java, Spring Boot", "Изолированный сервис отправки сообщений. Не содержит бизнес-логики депозитов.")
+        Container(sms_module, "СМС-шлюз банка", "C++ / Java Component", "Внутренний шлюз ИТ-отдела для низкоуровневой сборки SMS-пакетов.")
+    }
+
+    System_Boundary(abs_boundary, "Автоматизированная Банковская Система (АБС)") {
+        Container(abs_adapter, "АБС Адаптер (Consumer)", "Java (Инхаус)", "Вычитывает успешные заявки из Kafka и конвертирует их в структуры Oracle.")
+        Container(abs_ui, "АБС Интерфейс пользователя", "Delphi (Desktop Client)", "Рабочее место бэк-офиса. Ручной ввод и подтверждение условий.")
+        ContainerDb(abs_oracle, "АБС Главная СУБД Core", "Oracle Database (PL/SQL)", "Критически перегруженная база данных. Ведет ГКЛ, балансы. Импортирует XLS-файлы ставок раз в сутки.")
+    }
+}
+
+System_Ext(sms_gateway, "СМС-Шлюз Телеком-Оператора", "Внешний API", "Внешняя платформа агрегатора для отправки сообщений на сотовые сети.")
+
+' --- Потоки данных и интеграционные связи ---
+
+' Лидогенерация с сайта
+Rel(client_new, site, "Просматривает базовые ставки", "Браузер")
+Rel(site, load_balancer, "[UC-01] Отправляет лид (ФИО, телефон)", "HTTPS")
+
+' Работа в Интернет-банке
+Rel(client_existing, ib_core, "Авторизуется в личном кабинете", "HTTPS")
+Rel(ib_core, ib_db, "Проверяет сессию пользователя", "SQL")
+Rel(ib_core, ib_react, "Встраивает компонент в веб-сессию")
+Rel(ib_react, load_balancer, "[UC-02] Запрашивает ставки, [UC-03] Подает заявку", "HTTPS")
+
+' Балансировка и Шлюз
+Rel(load_balancer, api_gw, "Распределяет входящие запросы 24/7", "HTTPS / TLS")
+Rel(api_gw, cc_app, "Маршрутизирует лид с сайта", "REST / JSON HTTPS")
+Rel(api_gw, deposit_app, "Маршрутизирует запросы Интернет-банка", "REST / JSON HTTPS")
+
+' Бизнес-логика Кол-центра
+Rel(cc_app, cc_db, "Сохраняет задачу на обзвон", "JDBC / SQL")
+Rel(call_center, cc_app, "Видит лид в React-интерфейсе, вносит результаты звонка", "HTTPS / REST")
+Rel(cc_app, api_gw, "Передает верифицированную заявку на обработку", "REST / JSON HTTPS")
+
+' Бизнес-логика Депозитов
+Rel(deposit_app, deposit_db, "Читает кэш ставок / пишет статус заявки за миллисекунды", "JDBC / SQL")
+Rel(deposit_app, api_gw, "Запрашивает отправку проверочного СМС-кода", "REST / JSON HTTPS")
+Rel(api_gw, notification_system, "Перенаправляет запрос на отправку СМС", "REST / JSON HTTPS")
+
+' Асинхронная регистрация заявки
+Rel(deposit_app, message_broker, "[UC-03] Публикует одобренную СМС-кодом заявку в топик 'deposit-apps'", "Kafka Protocol")
+Rel(message_broker, abs_adapter, "Асинхронно вычитывает новые заявки", "Kafka Protocol")
+Rel(abs_adapter, abs_oracle, "Заводит заявки как черновики договоров", "JDBC / SQL")
+
+' Работа бэк-офиса и АБС
+Rel(back_office, abs_ui, "Работает в системе", "Delphi UI")
+Rel(abs_ui, abs_oracle, "[UC-04] Сверяет черновики с XLS, подтверждает условия и открывает вклад", "Oracle Native Protocol")
+Rel(abs_oracle, api_gw, "[UC-05] Хранимая процедура инициирует триггерное СМС об открытии", "REST / SOAP HTTPS")
+
+' Слой Уведомлений
+Rel(notification_system, sms_module, "Передает агрегированный пакет на отправку", "REST / HTTPS")
+Rel(sms_module, sms_gateway, "Транслирует пакет на внешний шлюз", "SMPP / REST HTTPS")
+Rel(sms_gateway, client_new, "Доставляет уведомление о статусе заявки", "GSM / SMS")
+Rel(sms_gateway, client_existing, "Доставляет проверочный код / уведомление об открытии вклада", "GSM / SMS")
+
+@enduml

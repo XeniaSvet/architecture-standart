@@ -1,0 +1,30 @@
+@startuml system_context_cc
+!include <C4/C4_Context>
+
+LAYOUT_WITH_LEGEND()
+
+TITLE C4 Model: Диаграмма контекста интеграции Кол-центров со ставками (MVP)
+
+Person(back_office, "Бэк-офис депозитов", "Загружает XLS со ставками раз в день в АБС.")
+Person(operator_internal, "Оператор внутреннего КЦ", "Консультирует клиентов банка по телефону.")
+Person(operator_partner, "Оператор партнерского КЦ", "Консультирует клиентов во внешней системе.")
+
+System_Boundary(bank_boundary, "Контур Банка 'Стандарт'") {
+    System(abs_system, "АБС (Ядро банка)", "Хранит мастер-данные и ставки, загруженные из XLS бэк-офиса. Delphi/Oracle.")
+    System(deposit_service, "Депозитный микросервис (Deposit-App)", "Предоставляет внутренний REST API для чтения ставок из своего кэша. Java Spring Boot.")
+    System(cc_system, "Система Кол-центра", "Отображает ставки на экране внутреннего оператора. Java/PostgreSQL.")
+    System(sftp_server, "SFTP-Сервер банка (в DMZ)", "Изолированное файловое хранилище для обмена данными с партнерами.")
+}
+
+System_Ext(partner_system, "Система партнерского КЦ", "Внешняя информационная система партнерской компании.")
+
+Rel(back_office, abs_system, "Загружает XLS-файл ставок раз в сутки", "Delphi UI")
+Rel(abs_system, deposit_service, "Передает ставки для обновления кэша", "Kafka / Репликация")
+Rel(deposit_service, cc_system, "Отдает актуальные ставки по запросу", "REST / JSON HTTPS")
+Rel(cc_system, operator_internal, "Выводит ставки на экран оператора", "React UI")
+
+Rel(abs_system, sftp_server, "Ежедневный скрипт выгружает файл ставок (XLS/CSV)", "SFTP / Фоновое задание")
+Rel(partner_system, sftp_server, "Скачивает файл ставок по расписанию", "SFTP Protocol")
+Rel(partner_system, operator_partner, "Обновляет скрипты звонков на основе файла", "Внутренний UI")
+
+@enduml
